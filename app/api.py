@@ -69,6 +69,7 @@ class CreateGalleryShareLinkRequest(BaseModel):
 
 class ResolveGalleryAccessRequestBody(BaseModel):
     approve: bool
+    role: Literal["owner", "viewer"] = "viewer"
 
 
 class DeviceTokenRequest(BaseModel):
@@ -1685,22 +1686,61 @@ def deleteAdminProjectGalleryMember(
     }
 
 
+
 def _requireGalleryOwnerForProject(project_id: int, user_id: int) -> int:
-    """Return the gallery ID after verifying the current user is an Owner."""
+    """
+    Return the gallery ID after verifying that the current user
+    is either a gallery Owner or a Platform Admin.
+    """
+
+    # Find the gallery associated with this project.
     gallery = getGalleryByProjectId(project_id)
 
     if gallery is None:
-        raise HTTPException(status_code=404, detail="Gallery not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Gallery not found",
+        )
 
     gallery_id = gallery[0]
 
+    # Check whether this local user is a Platform Admin.
+    connection = getConnection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            """
+            SELECT is_admin
+            FROM users
+            WHERE id = ?
+            """,
+            (user_id,),
+        )
+
+        user_row = cursor.fetchone()
+
+    finally:
+        connection.close()
+
+    is_platform_admin = (
+        user_row is not None and bool(user_row[0])
+    )
+
+    # Platform Admins bypass gallery Owner membership checks.
+    if is_platform_admin:
+        return gallery_id
+
+    # Non-admin users must be current gallery Owners.
     if not isGalleryOwner(gallery_id, user_id):
         raise HTTPException(
             status_code=403,
-            detail="Only gallery Owners can perform this action",
+            detail="Only gallery Owners or Platform Admins can perform this action",
         )
 
     return gallery_id
+
 
 
 def _getGalleryOwnerUserIds(gallery_id: int) -> list[int]:
@@ -1899,6 +1939,7 @@ def decideProjectGalleryAccessRequest(
         request_id=request_id,
         owner_user_id=user["id"],
         approve=request.approve,
+        role=request.role,
     )
 
     if result["status"] == "request_not_found":

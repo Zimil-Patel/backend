@@ -384,6 +384,7 @@ def resolveGalleryAccessRequest(
     request_id: int,
     owner_user_id: int,
     approve: bool,
+    role: str = "viewer",
 ) -> dict:
     """
     Approve or reject a request.
@@ -391,6 +392,11 @@ def resolveGalleryAccessRequest(
     Approval and membership creation happen in one SQLite transaction.
     Caller must verify that owner_user_id is a gallery Owner.
     """
+
+    # Only supported gallery roles can be assigned.
+    if approve and role not in ("owner", "viewer"):
+        raise ValueError("Invalid gallery role")
+    
     connection = getConnection()
 
     try:
@@ -434,6 +440,11 @@ def resolveGalleryAccessRequest(
         now = utcNowString()
 
         if approve:
+
+            if role not in ("owner", "viewer"):
+                connection.rollback()
+                raise ValueError("Role must be 'owner' or 'viewer'.")
+            
             cursor.execute(
                 """
                 INSERT INTO client_gallery_members (
@@ -445,7 +456,7 @@ def resolveGalleryAccessRequest(
                     created_at,
                     updated_at
                 )
-                VALUES (?, ?, ?, 'viewer', ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (gallery_id, email)
                 DO UPDATE SET
                     user_id = excluded.user_id,
@@ -455,6 +466,7 @@ def resolveGalleryAccessRequest(
                     gallery_id,
                     requester[0].strip().lower(),
                     requester_user_id,
+                    role,
                     owner_user_id,
                     now,
                     now,
