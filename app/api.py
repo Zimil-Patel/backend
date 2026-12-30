@@ -86,26 +86,84 @@ router = APIRouter()
 
 
 def requireGalleryPhotoAccess(project_id: int, user_id: int):
+    """
+    Verify whether a user can browse a project's photos.
 
+    Platform Admins can access any existing project.
+    Normal users must belong to an enabled gallery.
+    """
+
+    connection = getConnection()
+
+    try:
+        cursor = connection.cursor()
+
+        # Confirm that the requested project exists.
+        cursor.execute(
+            """
+            SELECT id
+            FROM projects
+            WHERE id = ?
+            """,
+            (project_id,),
+        )
+
+        project = cursor.fetchone()
+
+        # Check whether the authenticated user is a Platform Admin.
+        cursor.execute(
+            """
+            SELECT is_admin
+            FROM users
+            WHERE id = ?
+            """,
+            (user_id,),
+        )
+
+        user = cursor.fetchone()
+
+    finally:
+        connection.close()
+
+    # Reject invalid project IDs.
+    if project is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found or unavailable",
+        )
+
+    # Platform Admins do not require gallery membership.
+    # They can also access disabled or uncreated galleries.
+    if user is not None and bool(user[0]):
+        return "admin"
+
+    # Normal users must have an existing gallery.
     gallery = getGalleryByProjectId(project_id)
 
     if gallery is None:
-        raise HTTPException(status_code=404, detail="Gallery not found or unavailable")
-
-    role = getGalleryMemberRole(gallery_id=gallery[0], user_id=user_id)
-
-    if role is None:
-        raise HTTPException(status_code=404, detail="Gallery not found or unavailable")
-
-    
-    # Disabled galleries are inaccessible to everyone,
-    # including gallery Owners.
-    if not bool(gallery[3]):
         raise HTTPException(
             status_code=404,
             detail="Gallery not found or unavailable",
         )
 
+    # Verify gallery membership.
+    role = getGalleryMemberRole(
+        gallery_id=gallery[0],
+        user_id=user_id,
+    )
+
+    if role is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Gallery not found or unavailable",
+        )
+
+    # Normal users cannot access disabled galleries.
+    if not bool(gallery[3]):
+        raise HTTPException(
+            status_code=404,
+            detail="Gallery not found or unavailable",
+        )
 
     return role
 
@@ -435,7 +493,14 @@ def getProjects():
 
 
 @router.get("/projects/{project_id}/events")
-def getEvents(project_id: int):
+def getEvents(project_id: int, user=Depends(getCurrentLocalUser)):
+
+    # Verify that the authenticated user can access this project.
+    requireGalleryPhotoAccess(
+        project_id=project_id,
+        user_id=user["id"],
+    )
+
     connection = getConnection()
     cursor = connection.cursor()
 
@@ -577,17 +642,39 @@ def getPhotoImage(photo_id: int, user = Depends(getCurrentLocalUser)):
 
 
 @router.get("/projects/{project_id}/faces/{face_id}/photos")
-def getPhotosForFace(face_id: int, project_id: int):
+def getPhotosForFace(face_id: int, project_id: int, user = Depends(getCurrentLocalUser)):
+
+    # Verify access to the requested project.
+    requireGalleryPhotoAccess(
+        project_id=project_id,
+        user_id=user["id"],
+    )
 
     connection = getConnection()
 
     cursor = connection.cursor()
 
+    # Ensure the selected face belongs to the requested project.
     cursor.execute(
         """
-            SELECT cluster_id FROM face_cluster_members WHERE face_id = ? LIMIT 1
+        SELECT fcm.cluster_id
+        FROM face_cluster_members AS fcm
+
+        JOIN faces AS f
+            ON f.id = fcm.face_id
+
+        JOIN photos AS p
+            ON p.id = f.photo_id
+
+        JOIN events AS e
+            ON e.id = p.event_id
+
+        WHERE fcm.face_id = ?
+            AND e.project_id = ?
+
+        LIMIT 1
         """,
-        (face_id,),
+        (face_id, project_id),
     )
 
     cluster_row = cursor.fetchone()
@@ -693,7 +780,13 @@ def getClusters():
 
 
 @router.get("/projects/{project_id}/faces")
-def getProjectFaces(project_id: int):
+def getProjectFaces(project_id: int, user = Depends(getCurrentLocalUser)):
+
+    # Verify access before returning detected faces.
+    requireGalleryPhotoAccess(
+        project_id=project_id,
+        user_id=user["id"],
+    )
 
     connection = getConnection()
 
@@ -838,41 +931,75 @@ SELECT
 
 # Get thumbnail of faces
 @router.get("/faces/{face_id}/image")
-def getFaceImage(face_id: int):
-
+def getFaceImage(
+    face_id: int,
+    user=Depends(getCurrentLocalUser),
+):
     connection = getConnection()
 
-    cursor = connection.cursor()
+    try:
+        cursor = connection.cursor()
 
-    cursor.execute(
-        """
-            SELECT 
-                thumbnail_path
-            FROM faces
-            WHERE faces.id = ?
-        """,
-        (face_id,),
+        # Find the face thumbnail and its associated project.
+        cursor.execute(
+            """
+            SELECT
+                f.thumbnail_path,
+                e.project_id
+
+            FROM faces AS f
+
+            JOIN photos AS p
+                ON p.id = f.photo_id
+
+            JOIN events AS e
+                ON e.id = p.event_id
+
+            WHERE f.id = ?
+            """,
+            (face_id,),
+        )
+
+        row = cursor.fetchone()
+
+    finally:
+        connection.close()
+
+    # Reject invalid face IDs.
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Face not found",
+        )
+
+    # Verify access to the project containing this face.
+    requireGalleryPhotoAccess(
+        project_id=row[1],
+        user_id=user["id"],
     )
-
-    row = cursor.fetchone()
-
-    connection.close()
 
     thumbnail_path = row[0]
 
+    # Check whether a face thumbnail has been generated.
     if not thumbnail_path:
-        raise HTTPException(status_code=404, detail="Face not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Face thumbnail not found",
+        )
 
     thumbnail = Path(thumbnail_path)
 
+    # Verify that the thumbnail file exists on disk.
     if not thumbnail.exists():
-        raise HTTPException(status_code=404, detail="Face thumbnail file not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Face thumbnail file not found",
+        )
 
     return FileResponse(
         thumbnail,
         media_type="image/jpeg",
     )
-
 
 @router.post("/projects/{project_id}/search-selfie")
 async def searchProjectBySelfie(project_id: int, selfie: UploadFile = File(...)):
@@ -1685,6 +1812,60 @@ def deleteAdminProjectGalleryMember(
         "removed_member": result["member"],
     }
 
+
+@router.patch(
+    "/admin/projects/{project_id}/gallery/members/{member_id}"
+)
+def changeAdminGalleryMemberRole(
+    project_id: int,
+    member_id: int,
+    request: UpdateGalleryMemberRoleRequest,
+    user=Depends(requireAdmin),
+):
+    """
+    Change a gallery member's role as a Platform Admin.
+
+    Admins can bypass self-demotion and last-Owner restrictions.
+    """
+
+    # Find the gallery associated with the project.
+    gallery = getGalleryByProjectId(project_id)
+
+    if gallery is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Client gallery not found",
+        )
+
+    gallery_id = gallery[0]
+
+    # Update the membership with Admin privileges.
+    result = updateGalleryMemberRole(
+        gallery_id=gallery_id,
+        member_id=member_id,
+        role=request.role,
+        current_user_id=user["id"],
+        admin_override=True,
+    )
+
+    # Ensure the membership belongs to the requested gallery.
+    if result["status"] == "not_found":
+        raise HTTPException(
+            status_code=404,
+            detail="Gallery member not found",
+        )
+
+    if result["status"] != "ok":
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to update gallery member role",
+        )
+
+    return {
+        "success": True,
+        "message": "Gallery member role updated successfully",
+        "member": result["member"],
+    }
 
 
 def _requireGalleryOwnerForProject(project_id: int, user_id: int) -> int:

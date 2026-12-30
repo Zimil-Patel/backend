@@ -103,13 +103,19 @@ def updateGalleryMemberRole(
     member_id: int,
     role: str,
     current_user_id: int,
+    admin_override: bool = False,
 ):
     """
     Change a gallery membership's role.
 
-    Prevents self-demotion and prevents demoting the last Owner.
-    Uses a write transaction so concurrent changes cannot both
-    pass the last-Owner check.
+    Prevents self-demotion and demoting the last Owner
+    unless admin_override is enabled.
+
+    The caller must verify Platform Admin authorization
+    before enabling admin_override.
+
+    Uses a write transaction to prevent concurrent
+    membership changes from bypassing Owner safeguards.
     """
 
     connection = getConnection()
@@ -137,26 +143,35 @@ def updateGalleryMemberRole(
             return {"status": "not_found"}
 
         # Do not allow the acting Owner to demote themselves.
-        if member[3] == current_user_id and role != "owner":
-            connection.rollback()
-            return {"status": "self_demotion"}
-
-        # Do not allow the last Owner to lose Owner status.
-        if member[4] == "owner" and role != "owner":
-            cursor.execute(
-                """
-                SELECT COUNT(*)
-                FROM client_gallery_members
-                WHERE gallery_id = ? AND role = 'owner'
-                """,
-                (gallery_id,),
-            )
-
-            owner_count = cursor.fetchone()[0]
-
-            if owner_count <= 1:
+        if (
+            member[3] == current_user_id 
+            and role != "owner" 
+            and not admin_override
+            ):
                 connection.rollback()
-                return {"status": "last_owner"}
+                return {"status": "self_demotion"}
+
+        # Protect the last Owner unless a Platform Admin
+        # is performing the operation.
+        if (
+            member[4] == "owner" 
+            and role != "owner" 
+            and not admin_override
+            ):
+                cursor.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM client_gallery_members
+                    WHERE gallery_id = ? AND role = 'owner'
+                    """,
+                    (gallery_id,),
+                )
+
+                owner_count = cursor.fetchone()[0]
+
+                if owner_count <= 1:
+                    connection.rollback()
+                    return {"status": "last_owner"}
 
         # Update only the requested membership's role.
         cursor.execute(
