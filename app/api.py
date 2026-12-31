@@ -168,6 +168,35 @@ def requireGalleryPhotoAccess(project_id: int, user_id: int):
     return role
 
 
+def requireGalleryFavouriteAccess(
+    project_id: int,
+    user_id: int,
+):
+    """
+    Allow Platform Admins and gallery Owners
+    to manage shared project favourites.
+    """
+
+    # Reuse existing project access validation.
+    # Admins can access any existing project.
+    # Normal users must belong to an enabled gallery.
+    role = requireGalleryPhotoAccess(
+        project_id=project_id,
+        user_id=user_id,
+    )
+
+    # Only Platform Admins and gallery Owners
+    # can view and manage project favourites.
+    if role not in ("admin", "owner"):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Only gallery Owners or Platform Admins "
+                "can manage favourites"
+            ),
+        )
+
+    return role
 
 @router.get("/admin/projects")
 def getAdminProjects(
@@ -415,8 +444,9 @@ def getProjectFavouritePhotos(
     Only gallery Owners can access this collection.
     """
 
-    # Enforce Owner permissions on the backend.
-    _requireGalleryOwnerForProject(
+  
+    # to view the project's favourite photos.
+    requireGalleryFavouriteAccess(
         project_id=project_id,
         user_id=user["id"],
     )
@@ -1101,34 +1131,12 @@ def setPhotoFavourite(
 
     project_id = photo[0]
 
-    # Find the gallery associated with this project.
-    gallery = getGalleryByProjectId(project_id)
-
-    if gallery is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Gallery not found",
-        )
-
-    # Check the signed-in user's role in this gallery.
-    role = getGalleryMemberRole(
-        gallery_id=gallery[0],
+    # Verify that the authenticated user can manage
+    # favourites belonging to this project.
+    requireGalleryFavouriteAccess(
+        project_id=project_id,
         user_id=user["id"],
     )
-
-    # Don't allow users who aren't members to modify favourites.
-    if role is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Gallery not found",
-        )
-
-    # Only Owners can change the shared favourite status.
-    if role != "owner":
-        raise HTTPException(
-            status_code=403,
-            detail="Only gallery Owners can change favourites",
-        )
 
     # Update the database using your existing helper.
     updated = setPhotoFavouriteStatus(
