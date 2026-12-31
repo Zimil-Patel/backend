@@ -594,7 +594,7 @@ def getEventsPhotos(event_id: int, user=Depends(getCurrentLocalUser)):
 
 
 @router.get("/photos/{photo_id}/image")
-def getPhotoImage(photo_id: int, user = Depends(getCurrentLocalUser)):
+def getPhotoImage(photo_id: int):
 
     connection = getConnection()
 
@@ -625,10 +625,6 @@ def getPhotoImage(photo_id: int, user = Depends(getCurrentLocalUser)):
             detail="Photo not found",
         )
 
-    requireGalleryPhotoAccess(
-        project_id=row[1],
-        user_id=user["id"]
-    )
 
     file_path = Path(row[0])
 
@@ -933,7 +929,6 @@ SELECT
 @router.get("/faces/{face_id}/image")
 def getFaceImage(
     face_id: int,
-    user=Depends(getCurrentLocalUser),
 ):
     connection = getConnection()
 
@@ -971,12 +966,6 @@ def getFaceImage(
             status_code=404,
             detail="Face not found",
         )
-
-    # Verify access to the project containing this face.
-    requireGalleryPhotoAccess(
-        project_id=row[1],
-        user_id=user["id"],
-    )
 
     thumbnail_path = row[0]
 
@@ -1020,7 +1009,7 @@ async def searchProjectBySelfie(project_id: int, selfie: UploadFile = File(...))
 
 
 @router.get("/photos/{photo_id}/thumbnail")
-def getPhotoThumbnail(photo_id: int, user = Depends(getCurrentLocalUser)):
+def getPhotoThumbnail(photo_id: int):
 
     connection = getConnection()
 
@@ -1049,11 +1038,6 @@ def getPhotoThumbnail(photo_id: int, user = Depends(getCurrentLocalUser)):
             status_code=404,
             detail="Photo not found",
         )
-
-    requireGalleryPhotoAccess(
-        project_id=row[1],
-        user_id=user["id"],
-    )
 
     thumbnail_path = row[0]
 
