@@ -1360,6 +1360,94 @@ def getMyGalleries(user=Depends(getCurrentLocalUser)):
     return {"success": True, "galleries": galleries}
 
 
+@router.get("/admin/users/{user_id}")
+def getAdminUserDetails(
+    user_id: int,
+    user=Depends(requireAdmin),
+):
+    """
+    Return a registered user's profile and assigned galleries.
+    Only Platform Admins can access this endpoint.
+    """
+
+    connection = getConnection()
+
+    try:
+        cursor = connection.cursor()
+
+        # Retrieve the selected registered user's profile.
+        cursor.execute(
+            """
+            SELECT
+                id,
+                first_name,
+                last_name,
+                email,
+                is_admin,
+                photo_url
+            FROM users
+            WHERE id = ?
+            """,
+            (user_id,),
+        )
+
+        selected_user = cursor.fetchone()
+
+    finally:
+        connection.close()
+
+    # Reject nonexistent user IDs.
+    if selected_user is None:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found",
+        )
+
+    # Retrieve all assigned galleries, including disabled ones.
+    galleries = getGalleriesForUser(
+        user_id=user_id,
+        include_disabled=True,
+    )
+
+    # Calculate membership statistics.
+    owner_count = sum(
+        1 for gallery in galleries
+        if gallery["role"] == "owner"
+    )
+
+    viewer_count = sum(
+        1 for gallery in galleries
+        if gallery["role"] == "viewer"
+    )
+
+    enabled_count = sum(
+        1 for gallery in galleries
+        if gallery["is_enabled"]
+    )
+
+    disabled_count = len(galleries) - enabled_count
+
+    # Return the user profile, statistics and gallery list.
+    return {
+        "success": True,
+        "user": {
+            "id": selected_user[0],
+            "first_name": selected_user[1],
+            "last_name": selected_user[2],
+            "email": selected_user[3],
+            "is_admin": bool(selected_user[4]),
+            "photo_url": selected_user[5],
+        },
+        "statistics": {
+            "total_galleries": len(galleries),
+            "owner_galleries": owner_count,
+            "viewer_galleries": viewer_count,
+            "enabled_galleries": enabled_count,
+            "disabled_galleries": disabled_count,
+        },
+        "galleries": galleries,
+    }
+
 @router.get("/gallery/{share_token}")
 def getClientGallery(share_token: str, user=Depends(getCurrentLocalUser)):
 

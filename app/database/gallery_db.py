@@ -564,17 +564,24 @@ def linkPendingGalleryInvitations(
         connection.close()
 
 
-def getGalleriesForUser(user_id: int):
+def getGalleriesForUser(
+    user_id: int,
+    include_disabled: bool = False,
+):
+    """
+    Return galleries assigned to a registered user.
+
+    Normal users receive only enabled galleries.
+    Platform Admins can also retrieve disabled galleries.
+    """
 
     connection = getConnection()
 
     try:
         cursor = connection.cursor()
 
-        print(f"USER ID: {user_id}")
-
-        cursor.execute(
-            """
+        # Retrieve gallery membership and project information.
+        query = """
             SELECT
                 g.id,
                 g.project_id,
@@ -588,16 +595,24 @@ def getGalleriesForUser(user_id: int):
                 ON g.id = m.gallery_id
             INNER JOIN projects AS p
                 ON p.id = g.project_id
-            WHERE m.user_id = ? AND g.is_enabled = ?
-            ORDER BY g.created_at DESC, g.id DESC
-            """,
-            (user_id, 1),
-        )
+            WHERE m.user_id = ?
+        """
+
+        params = [user_id]
+
+        # Preserve the existing restriction for normal users.
+        if not include_disabled:
+            query += " AND g.is_enabled = ?"
+            params.append(1)
+
+        # Return the newest galleries first.
+        query += " ORDER BY g.created_at DESC, g.id DESC"
+
+        cursor.execute(query, tuple(params))
 
         rows = cursor.fetchall()
 
-        print(rows)
-
+        # Convert database rows into response dictionaries.
         return [
             {
                 "id": row[0],
